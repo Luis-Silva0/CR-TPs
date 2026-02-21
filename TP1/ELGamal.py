@@ -224,4 +224,200 @@ print("Message after decryption: ", decr)
 
 #---------------------------------------------------------------------------#
 
+class Sender:
+
+    def __init__(self, n, k):
+        
+        self.n = n
+        self.k = k
+
+        self.information = [f"Piece of information {i}" for i in range(1,n+1)]
+        self.q = random_prime(pow(2, lambda_parameter), pow(2, lambda_parameter+1)-1)
+
+        self.A = None
+        self.u = None
+    
+
+    def criteria(self):
+
+        Z_q = GF(self.q)
+
+        self.A = random_matrix(Z_q, self.n, self.n-self.k)
+        self.u = vector(Z_q, [Z_q.random_element() for _ in range(self.n-self.k)])
+
+    
+    def verify_p(self,p):
+        
+        p_values = [x[0] for x in p]
+        Z_q = GF(self.q)
+        p_vector = vector(Z_q, p_values)
+
+        return (p_vector * self.A) == self.u
+
+
+class Receiver:
+
+    def __init__(self, n, k, q, A, u):
+
+        self.n = n
+        self.k = k
+        self.q = q
+        self.A = A
+        self.u = u
+
+        self.I = sample(range(n),k)
+        self.e = dict(enumerate(sorted(self.I), start=1))
+
+        self.p, self.s = self.genKeys()
+
+        self.tau = self.genTag()
+
+    
+
+    def genKeys(self):
+
+        Z_q = GF(self.q)
+        p_vector = [0] * self.n 
+        s_vector = []
+
+        for i in range(0, self.k):
+            sk, pk = elgamal.key_gen()
+            s_vector.append(sk)
+            p_vector[self.e[i+1]] = pk
+
+        F_Index = [i for i in range(self.n) if p_vector[i] != 0]
+        E_Index = [i for i in range(self.n) if p_vector[i] == 0]
+        
+        F_Values = vector(Z_q, [p_vector[i][0] for i in F_Index])
+        F_A = matrix(Z_q, [self.A[i] for i in F_Index])
+
+        A = matrix(Z_q, [self.A[i] for i in E_Index])
+        u = vector(Z_q, self.u) - F_Values * F_A
+
+        p = A.transpose().solve_right(u)
+
+        for i, j in enumerate(E_Index):
+            seed = int(p[i]) % self.q
+            p_vector[j] = self.pKeyGenWthSeed(seed)
+
+        return p_vector, s_vector
+
+    
+    def pKeyGenWthSeed(self, seed):
+        q = random_prime(2^lambda_parameter, False, 2^(lambda_parameter - 1))
+        k = 2
+        p = q * k + 1
+        while not is_prime(p):
+            k += 1
+            p = q * k + 1
+
+        while True:
+            h = ZZ.random_element(2, p - 1)
+            g = pow(h, (p - 1) // q, p)
+            if g != 1: 
+                break
+
+        s = seed 
+        gs = pow(g, s, p)
+        return (p, q, g, gs)
+    
+
+    def genTag(self):
+        data = str(self.I) + str(self.s)
+        return hashlib.sha256(data.encode()).digest()
+    
+
+
+class OT:
+
+    def __init__(self, n, k):
+        
+        self.n = n
+        self.k = k
+
+        self.sender = Sender(self.n, self.k)
+        self.sender.criteria()
+        self.receiver = Receiver(self.n, self.k, self.sender.q, self.sender.A, self.sender.u)
+
+    
+    def h(self,r,y,tau):
+
+        h = hashlib.sha512()
+
+        bytesToHash = tau + r + y
+
+        h.update(bytesToHash)
+        ha = h.digest()
+        return ha[:lambda_parameter]
+    
+
+    def g(self,r, length):
+        h = hashlib.sha512()
+
+        h.update(r)
+        ha = h.digest()
+        return ha[:length]
+    
+    def f(self,pk,r,rr):
+        p, q, g, h = pk
+        print
+
+        gamma = pow(g, rr, p) 
+        k = pow(h, rr, p)  
+
+        res = (r * k) % p
+        return (gamma, res)
+    
+    
+    def encrypt(self,pk,x,tau):
+
+        r = ZZ.random_element(pow(2,(lambda_parameter - 1)), pow(2,lambda_parameter) - 1)
+        y = bytes(a ^ b for a,b in zip(x, self.g(int(r).to_bytes((r.bit_length() + 7) // 8),len(x))))
+
+        rr = self.h(int(r).to_bytes((r.bit_length() + 7) // 8),y,tau)
+
+        c = self.f(pk,r,int.from_bytes(rr) % self.sender.q)
+
+        return (y,c)
+    
+    
+    def decrypt(self,sk,pk,y,c,tau):
+        msg = b""
+
+        r = elgamal.dec(sk,c)
+        rr = self.h(int(r).to_bytes((r.bit_length() + 7) // 8),y,tau)
+
+        if c != self.f(pk,r,int.from_bytes(rr) % self.sender.q):
+            print("Message altered during transit")
+        
+        else:
+            msg = bytes(a ^ b for a,b in zip(y, self.g(int(r).to_bytes((r.bit_length() + 7) // 8),len(y))))
+
+        return msg
+    
+n = 15
+k = 5
+
+ot = OT(n,k)
+
+if not ot.sender.verify_p(ot.receiver.p):
+    cipherTexts = []
+    for i, pk in enumerate(ot.receiver.p):
+        msgBytes = ot.sender.information[i].encode('utf-8')
+        cipherTexts.append(ot.encrypt(pk, msgBytes, ot.receiver.tau))
+else:
+    print("Vector p incorrect")
+
+for sk, (_, index) in zip(ot.receiver.s, ot.receiver.e.items()):
+    pk = ot.receiver.p[index]
+    y, c = cipherTexts[index]
+
+    x = ot.sender.information[index].encode('utf-8')
+    x_dec = ot.decrypt(sk, pk, y, c, ot.receiver.tau)
+
+    print(f"index: {index+1}")
+    print(f"x: {x}")
+    print(f"x_dec: {x_dec}")
+    print(f"Success: {x == x_dec}")
+    print("----------" * 10) 
 
