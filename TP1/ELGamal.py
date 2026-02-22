@@ -161,7 +161,7 @@ def encFO(pk,x):
     return (y,c)
 
 def decFO(sk,pk,y,c):
-    tau = ELGamal.dec(elgamal,sk,c)
+    tau = elgamal.dec(sk,c)
     r = hash_h(tau,y)
     msg = 0
 
